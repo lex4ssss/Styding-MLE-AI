@@ -4,9 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Тренажёр AI-инженера</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;700&family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<meta name="theme-color" content="#0B6E63" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0A1215" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-title" content="Тренажёр">
+<style>
+/*__FONTS__*/
+</style>
 <style>
 :root {
   --ground: #EBEFF1;
@@ -915,6 +918,8 @@ code.inline {
 .ref-link[data-read="true"] span::after { content: " ✓"; color: var(--ok); }
 
 .sync-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.sync-note > span:first-child { flex: 1 1 320px; }
+.sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* today */
 .today-hero {
@@ -1547,6 +1552,7 @@ function snapshotProgress() {
     srs: state.study.srs,
     days: state.study.days,
     plan: state.study.plan,
+    pre: state.study.pre || {},
     started: state.marks.started,
     updated: state.marks.updated,
     resetAt: state.marks.resetAt
@@ -1565,7 +1571,8 @@ function applyProgress(p) {
   state.study = {
     srs: p.srs || {},
     days: p.days || {},
-    plan: { ...DEFAULT_PLAN, ...(p.plan || state.study.plan) }
+    plan: { ...DEFAULT_PLAN, ...(p.plan || state.study.plan) },
+    pre: p.pre || {}
   };
 }
 
@@ -1600,6 +1607,9 @@ function mergeProgress(local, remote) {
     srs: pick(local.srs, remote.srs),
     days: pick(local.days, remote.days),
     plan: newer(local.plan, remote.plan) || null,
+    pre: Object.fromEntries(Object.entries({ ...(remote.pre || {}), ...(local.pre || {}) })
+      .map(([id, t]) => [id, [t, (remote.pre || {})[id]].filter(Boolean).sort().pop()])
+      .filter(([, t]) => !resetAt || t > resetAt)),
     started: [local.started, remote.started].filter(t => t && (!resetAt || t > resetAt)).sort()[0] || null,
     updated: [local.updated, remote.updated].filter(Boolean).sort().pop() || null,
     resetAt
@@ -1650,6 +1660,81 @@ async function connectAccount() {
   } catch (e) {
     SYNC.ref = null;
     SYNC.status = "local";
+  }
+}
+
+const PROGRESS_FILE = "ai-trainer-progress";
+
+function exportProgress() {
+  const body = { app: PROGRESS_FILE, version: 1, exported: stamp(), progress: snapshotProgress() };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(body)], { type: "application/json" }));
+  a.download = `trainer-progress-${dayKey()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast("Прогресс сохранён в файл");
+  say("Прогресс сохранён в файл " + a.download);
+}
+
+function readProgressFile(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+  const p = data && data.app === PROGRESS_FILE ? data.progress : null;
+  const plain = x => x == null || (typeof x === "object" && !Array.isArray(x));
+  if (!p || !plain(p) || !["history", "read", "practice", "srs", "days", "pre", "plan"].every(k => plain(p[k]))) return null;
+  return p;
+}
+
+function importProgress(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    const p = readProgressFile(String(reader.result));
+    if (!p) {
+      toast("Это не файл прогресса тренажёра");
+      say("Файл не подошёл: это не файл прогресса тренажёра");
+      return;
+    }
+    const count = () => Object.keys(state.history).length + "/" + Object.keys(state.study.srs).length;
+    const before = count();
+    applyProgress(mergeProgress(snapshotProgress(), p));
+    save();
+    saveMarks();
+    saveStudy();
+    pushRemote();
+    render();
+    const [blocks, cards] = count().split("/");
+    const text = count() === before
+      ? "Из файла ничего не добавилось: здесь те же или более свежие записи"
+      : `Прогресс объединён с файлом: блоков ${blocks}, записей повторения ${cards}`;
+    toast(text);
+    say(text);
+  };
+  reader.readAsText(file);
+}
+
+function setupOffline() {
+  const sync = () => document.querySelectorAll(".offline-note").forEach(el => { el.hidden = navigator.onLine !== false; });
+  window.addEventListener("online", sync);
+  window.addEventListener("offline", sync);
+  if (!/^https?:$/.test(location.protocol) || window.top !== window.self) return;
+  const link = (rel, href) => {
+    const el = document.createElement("link");
+    el.rel = rel;
+    el.href = href;
+    document.head.appendChild(el);
+  };
+  link("manifest", "manifest.webmanifest");
+  link("apple-touch-icon", "icons/apple-touch-icon.png");
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js")
+      .then(() => navigator.storage && navigator.storage.persist && navigator.storage.persist())
+      .catch(() => {});
   }
 }
 
@@ -2318,6 +2403,7 @@ function renderLibrary() {
       <p class="eyebrow">Библиотека</p>
       <h2 class="view-title">Маршрут от оснований до агентных систем</h2>
       <p class="view-lede">${mono(LIB.intro)}</p>
+      <p class="note offline-note" ${navigator.onLine === false ? "" : "hidden"}>Сейчас нет сети: материалы библиотеки откроются, когда она появится. Экзамен, справочник, карточки и собеседование работают и без неё.</p>
     </div>
     <div class="stages">${stages}</div>
     ${LIB.videos ? `<section class="sources">
@@ -2447,14 +2533,23 @@ function renderProgress() {
     </div>
     <div class="route">${stages}</div>
     <div class="footer-note sync-note">
-      <span>${esc(syncText())}</span>
-      <button class="btn btn-ghost" type="button" id="reset-all">${arming ? "Нажми ещё раз, чтобы стереть весь прогресс" : "Сбросить прогресс"}</button>
+      <span>${esc(syncText())} Перенести прогресс на другое устройство или в другой браузер можно файлом: при загрузке записи объединяются, из двух записей одного блока остаётся более свежая.</span>
+      <span class="sync-actions">
+        <button class="btn btn-ghost" type="button" id="export-progress">Сохранить в файл</button>
+        <button class="btn btn-ghost" type="button" id="import-progress">Загрузить из файла</button>
+        <input type="file" id="import-file" accept=".json,application/json" hidden>
+        <button class="btn btn-ghost" type="button" id="reset-all">${arming ? "Нажми ещё раз, чтобы стереть весь прогресс" : "Сбросить прогресс"}</button>
+      </span>
     </div>
   `;
 
   bindMarks();
   app.querySelectorAll("[data-ref]").forEach(el => el.addEventListener("click", () => openSection(el.dataset.ref)));
   app.querySelectorAll("[data-exam]").forEach(el => el.addEventListener("click", () => openExam(el.dataset.exam)));
+  document.getElementById("export-progress").addEventListener("click", exportProgress);
+  const picker = document.getElementById("import-file");
+  document.getElementById("import-progress").addEventListener("click", () => picker.click());
+  picker.addEventListener("change", () => { if (picker.files[0]) importProgress(picker.files[0]); picker.value = ""; });
   document.getElementById("reset-all").addEventListener("click", () => {
     if (state.confirmReset > Date.now()) {
       resetAll();
@@ -4178,4 +4273,5 @@ MODES.forEach(m => document.getElementById("tab-" + m).addEventListener("click",
 
 render();
 connectAccount();
+setupOffline();
 </script>

@@ -32,3 +32,4 @@ jobs:
           pathlib.Path("page.js").write_text("\n".join(scripts), encoding="utf-8")
           PY
           node --check page.js
+          node --check sw.js

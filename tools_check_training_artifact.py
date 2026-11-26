@@ -130,6 +130,32 @@ def main():
     if size_kb > MAX_KB:
         problems.append(f"страница больше лимита: {round(size_kb, 1)} kb")
 
+    # Офлайн: страница ничего не грузит из сети, шрифты вшиты, файлы для установки согласованы.
+    head = page.split("<script>", 1)[0]
+    for pattern, what in ((r"<link[^>]+href=\"https?://", "внешний <link>"), (r"<script[^>]+src=", "внешний <script>"),
+                          (r"url\(\s*['\"]?https?://", "внешний url() в стилях"), (r"@import", "@import в стилях")):
+        if re.search(pattern, head if what != "внешний <script>" else page):
+            problems.append(f"страница грузит ресурс из сети ({what}), без сети она сломается")
+    if "/*__FONTS__*/" in page or head.count("@font-face") < 7:
+        problems.append("шрифты не вшиты в страницу: запусти сборку")
+    try:
+        manifest = json.loads((ROOT / "manifest.webmanifest").read_text(encoding="utf-8"))
+        for icon in manifest["icons"]:
+            if not (ROOT / icon["src"]).exists():
+                problems.append(f"в манифесте иконка, которой нет: {icon['src']}")
+        if not (ROOT / manifest["start_url"]).exists():
+            problems.append(f"start_url манифеста указывает на несуществующий файл: {manifest['start_url']}")
+    except (OSError, ValueError, KeyError) as e:
+        problems.append(f"манифест не читается: {e}")
+    sw = (ROOT / "sw.js").read_text(encoding="utf-8") if (ROOT / "sw.js").exists() else ""
+    core = re.search(r"const CORE = \[(.*?)\];", sw)
+    if not core:
+        problems.append("в sw.js нет списка CORE")
+    else:
+        for name in re.findall(r"\"\./([^\"]+)\"", core.group(1)) + re.findall(r"const PAGE = \"\./([^\"]+)\"", sw):
+            if not (ROOT / name).exists():
+                problems.append(f"sw.js кэширует файл, которого нет: {name}")
+
     if problems:
         return fail(problems)
 
